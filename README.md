@@ -19,12 +19,13 @@ MDitor is a lightweight, user-friendly Markdown editor inspired by GitLab's Mark
    - [Props & Web Component Properties](#props--web-component-properties)
    - [Events](#events)
    - [Toolbar & Keyboard Shortcuts](#toolbar--keyboard-shortcuts)
-5. [Extension System](#extension-system)
+5. [Custom Image Uploads](#custom-image-uploads)
+6. [Extension System](#extension-system)
    - [Built-in Extensions (`katex`, `prism`, `mermaid`)](#built-in-extensions)
    - [Creating Custom Extensions](#creating-custom-extensions)
-6. [HTML Sanitization](#html-sanitization)
-7. [Styling, Light/Dark Mode & CSS Variables](#styling-lightdark-mode--css-variables)
-8. [Development & Publishing](#development--publishing)
+7. [HTML Sanitization](#html-sanitization)
+8. [Styling, Light/Dark Mode & CSS Variables](#styling-lightdark-mode--css-variables)
+9. [Development & Publishing](#development--publishing)
 
 ---
 
@@ -209,6 +210,7 @@ const htmlAsync = await renderMarkdown('# Title', {
 | `html`          | —                            | `string`                                 | `''`                                           | Rendered and sanitized HTML output (bindable in Svelte, readonly `.html` getter on `<md-itor>`). |
 | `extensions`    | —                            | `MDitorExtension[]`                      | `[]`                                           | Array of extensions to transform HTML and enhance the preview DOM.                               |
 | `sanitize`      | —                            | `boolean \| ((html: string) => string)`  | `true`                                         | Controls HTML sanitization (`true` = `DOMPurify`, `false` = disabled, or custom function).       |
+| `imageUpload`   | —                            | `ImageUploadOption`                      | `undefined`                                    | Custom async image uploader (function or config) enabling toolbar file picker, drop, and paste.  |
 | `mode`          | `mode`                       | `'write' \| 'preview'`                   | `'write'`                                      | Active tab (`'write'` or `'preview'`). Bindable in Svelte.                                       |
 | `placeholder`   | `placeholder`                | `string`                                 | `'Write a comment or drag your files here...'` | Placeholder shown when the editor is empty.                                                      |
 | `readonly`      | `readonly`                   | `boolean`                                | `false`                                        | Prevents user edits while allowing text selection and Preview switching.                         |
@@ -243,6 +245,67 @@ const htmlAsync = await renderMarkdown('# Title', {
 | Undo            | `undo`           | `Cmd/Ctrl + Z`                          | Reverts last edit          |
 | Redo            | `redo`           | `Cmd/Ctrl + Shift + Z` / `Cmd/Ctrl + Y` | Restores undone edit       |
 | Fullscreen      | `fullscreen`     | `Esc` (to exit)                         | Toggles fullscreen editor  |
+
+---
+
+## Custom Image Uploads
+
+By default, clicking the **Image** toolbar button inserts `![alt text](image-url)`. When you provide `imageUpload` (on `<MDitor />` or `.imageUpload` on `<md-itor>`), MDitor enables:
+
+- **Toolbar Image File Picker**: Clicking the Image button opens the native file picker.
+- **Drag & Drop**: Dragging image files onto the editor highlights the drop area and starts uploads.
+- **Clipboard Paste**: Pasting screenshots or copied images directly into the `<textarea>` uploads them.
+- **Optimistic Static Placeholders**: Immediately inserts `![Uploading filename.png...]()` so users can keep typing while uploads finish, then swaps in `![alt](url)` without disturbing cursor position or polluting Undo/Redo history.
+
+### Example: Client-Side Compression + S3 Presigned POST Policy
+
+```ts
+import type { ImageUploadConfig } from 'mditor';
+
+const imageUpload: ImageUploadConfig = {
+	accept: 'image/*',
+	multiple: true,
+	async upload(file, { signal }) {
+		// 1. Bring your own client-side compression
+		const compressed = await compressImageToWebP(file);
+
+		// 2. Request a presigned S3 POST policy from your backend
+		const policyRes = await fetch('/api/uploads/presign', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ filename: compressed.name, contentType: compressed.type }),
+			signal
+		});
+		const { url, fields, publicUrl } = await policyRes.json();
+
+		// 3. Upload directly to S3-compatible storage
+		const formData = new FormData();
+		for (const [key, value] of Object.entries(fields)) {
+			formData.append(key, value as string);
+		}
+		formData.append('file', compressed);
+
+		const uploadRes = await fetch(url, { method: 'POST', body: formData, signal });
+		if (!uploadRes.ok) {
+			throw new Error(`Upload failed (${uploadRes.status})`);
+		}
+
+		return {
+			url: publicUrl,
+			alt: file.name.replace(/\.[^.]+$/, '')
+		};
+	},
+	onError(error, file) {
+		console.error('Image upload failed for', file?.name, error);
+	}
+};
+```
+
+```svelte
+<MDitor bind:value {imageUpload} />
+```
+
+_(You can also pass a bare `(file, { signal }) => Promise<string | ImageUploadResult>` function directly to `imageUpload`.)_
 
 ---
 
