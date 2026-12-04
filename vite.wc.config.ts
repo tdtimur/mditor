@@ -12,6 +12,12 @@ export default defineConfig({
 	build: {
 		emptyOutDir: false,
 		outDir: 'dist/element',
+		rolldownOptions: {
+			output: {
+				minify: true,
+				comments: false
+			}
+		},
 		lib: {
 			entry: 'src/lib/element/index.ts',
 			name: 'MDitorElement',

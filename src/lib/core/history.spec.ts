@@ -45,4 +45,36 @@ describe('EditorHistory', () => {
 		expect(history.undo()?.value).toBe('1');
 		expect(history.undo()).toBeNull();
 	});
+
+	it('replaces upload placeholders across history snapshots and collapses failed entries', () => {
+		const placeholder = '![Uploading shot.png...]()';
+		const history = new EditorHistory({ value: 'Start ', selectionStart: 6, selectionEnd: 6 });
+		history.push({
+			value: `Start ${placeholder}`,
+			selectionStart: 6 + placeholder.length,
+			selectionEnd: 6 + placeholder.length
+		});
+		history.push({
+			value: `Start ${placeholder}!`,
+			selectionStart: 7 + placeholder.length,
+			selectionEnd: 7 + placeholder.length
+		});
+
+		history.replacePlaceholder(placeholder, '![shot](https://cdn.example.com/s.webp)');
+		expect(history.current?.value).toBe('Start ![shot](https://cdn.example.com/s.webp)!');
+		expect(history.undo()?.value).toBe('Start ![shot](https://cdn.example.com/s.webp)');
+		expect(history.undo()?.value).toBe('Start ');
+		expect(history.redo()?.value).toBe('Start ![shot](https://cdn.example.com/s.webp)');
+
+		// Failed upload collapses transient placeholder snapshot into preceding snapshot
+		const failedHistory = new EditorHistory({ value: 'Init', selectionStart: 4, selectionEnd: 4 });
+		failedHistory.push({
+			value: `Init${placeholder}`,
+			selectionStart: 4 + placeholder.length,
+			selectionEnd: 4 + placeholder.length
+		});
+		failedHistory.replacePlaceholder(placeholder, '');
+		expect(failedHistory.current?.value).toBe('Init');
+		expect(failedHistory.canUndo).toBe(false);
+	});
 });

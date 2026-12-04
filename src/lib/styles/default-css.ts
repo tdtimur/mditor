@@ -202,12 +202,23 @@ export const MDITOR_DEFAULT_CSS = `
 	stroke-linejoin: round;
 }
 
+.mditor__file-input {
+	display: none;
+}
+
 .mditor__body {
 	display: flex;
 	flex-direction: column;
 	flex: 1;
 	min-height: var(--mditor-min-height);
 	background-color: var(--mditor-bg);
+	transition: background-color 0.12s ease;
+}
+
+.mditor__body--dragover {
+	background-color: color-mix(in srgb, var(--mditor-accent) 6%, var(--mditor-bg));
+	outline: 2px dashed var(--mditor-accent);
+	outline-offset: -4px;
 }
 
 .mditor__textarea {

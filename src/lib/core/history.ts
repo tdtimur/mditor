@@ -1,4 +1,5 @@
 import type { EditorState } from './commands.js';
+import { replacePlaceholder as replaceStatePlaceholder } from './upload.js';
 
 /**
  * Lightweight Undo/Redo history stack for Markdown editor snapshots.
@@ -76,6 +77,39 @@ export class EditorHistory {
 			return null;
 		}
 		return { ...this.stack[this.index] };
+	}
+
+	/**
+	 * Replaces an async upload placeholder across recorded history snapshots and collapses
+	 * any consecutive duplicate `value` entries (e.g. when a failed placeholder is removed).
+	 */
+	replacePlaceholder(placeholder: string, replacement: string): void {
+		if (!placeholder || this.stack.length === 0) {
+			return;
+		}
+		const nextStack: EditorState[] = [];
+		let nextIndex = -1;
+
+		for (let i = 0; i < this.stack.length; i++) {
+			const entry = this.stack[i];
+			const updated = replaceStatePlaceholder(entry, placeholder, replacement) ?? entry;
+			const prev = nextStack[nextStack.length - 1];
+
+			if (prev && prev.value === updated.value) {
+				if (i <= this.index) {
+					nextIndex = nextStack.length - 1;
+				}
+				continue;
+			}
+
+			nextStack.push({ ...updated });
+			if (i <= this.index) {
+				nextIndex = nextStack.length - 1;
+			}
+		}
+
+		this.stack = nextStack;
+		this.index = nextIndex;
 	}
 
 	/**

@@ -110,4 +110,160 @@ describe('MDitor.svelte', () => {
 		await expect.element(page.getByText('Custom extension content')).toBeInTheDocument();
 		expect(afterRenderSpy).toHaveBeenCalledWith('Custom extension content');
 	});
+
+	it('falls back to inserting Markdown image snippet when imageUpload is not provided', async () => {
+		render(MDitor, { value: '' });
+
+		const imageBtn = page.getByRole('button', { name: 'Add an image' });
+		await imageBtn.click();
+
+		const textarea = page.getByRole('textbox', { name: 'Markdown editor' });
+		await expect.element(textarea).toHaveValue('![alt text](image-url)');
+	});
+
+	it('opens file picker on toolbar image click, shows static placeholder, preserves typing, and resolves upload', async () => {
+		let resolveUpload!: (result: { url: string; alt?: string }) => void;
+		const uploadFn = vi.fn(
+			() =>
+				new Promise<{ url: string; alt?: string }>((resolve) => {
+					resolveUpload = resolve;
+				})
+		);
+
+		const { container } = render(MDitor, {
+			value: 'Intro: ',
+			imageUpload: uploadFn
+		});
+
+		const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+		expect(fileInput).not.toBeNull();
+		const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+
+		const imageBtn = page.getByRole('button', { name: 'Add an image' });
+		await imageBtn.click();
+		expect(clickSpy).toHaveBeenCalledOnce();
+
+		// Simulate selecting a file from the picker
+		const file = new File(['pixels'], 'architecture.png', { type: 'image/png' });
+		const dt = new DataTransfer();
+		dt.items.add(file);
+		Object.defineProperty(fileInput, 'files', { value: dt.files, configurable: true });
+		fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+		const textarea = container.querySelector('textarea')!;
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('Intro: ![Uploading architecture.png...]()');
+
+		// User keeps typing after the static placeholder while S3 upload is in flight
+		textarea.value = 'Intro: ![Uploading architecture.png...]() done!';
+		textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+		textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+		resolveUpload({ url: 'https://s3.example.com/arch.webp', alt: 'System Arch' });
+
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('Intro: ![System Arch](https://s3.example.com/arch.webp) done!');
+		expect(textarea.selectionStart).toBe(
+			'Intro: ![System Arch](https://s3.example.com/arch.webp) done!'.length
+		);
+
+		// Undo should revert typing first, then image upload, without leaving ![Uploading...]()
+		const undoBtn = page.getByRole('button', { name: 'Undo' });
+		await undoBtn.click();
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('Intro: ![System Arch](https://s3.example.com/arch.webp)');
+
+		await undoBtn.click();
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('Intro: ');
+	});
+
+	it('supports drag-and-drop and clipboard paste uploads, handles errors cleanly, and aborts on unmount', async () => {
+		const onError = vi.fn();
+		let slowSignal: AbortSignal | undefined;
+
+		const { container, unmount } = render(MDitor, {
+			value: '',
+			imageUpload: {
+				accept: 'image/*',
+				onError,
+				upload: async (file, { signal }) => {
+					if (file.name === 'fail.png') {
+						throw new Error('S3 policy expired');
+					}
+					if (file.name === 'slow.png') {
+						slowSignal = signal;
+						return await new Promise<string>(() => {});
+					}
+					return `https://s3.example.com/${file.name}`;
+				}
+			}
+		});
+
+		const textarea = container.querySelector('textarea')!;
+		const body = container.querySelector('.mditor__body')!;
+
+		// 1. Dragover highlight + drop mixed valid/invalid files
+		const dropDt = new DataTransfer();
+		dropDt.items.add(new File(['img'], 'dropped.png', { type: 'image/png' }));
+		dropDt.items.add(new File(['doc'], 'notes.pdf', { type: 'application/pdf' }));
+
+		textarea.dispatchEvent(
+			new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dropDt })
+		);
+		await vi.waitFor(() => {
+			expect(body.classList.contains('mditor__body--dragover')).toBe(true);
+		});
+
+		textarea.dispatchEvent(
+			new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dropDt })
+		);
+
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('![dropped](https://s3.example.com/dropped.png)');
+		expect(body.classList.contains('mditor__body--dragover')).toBe(false);
+		expect(onError).toHaveBeenCalledTimes(1);
+
+		// 2. Paste failed image -> placeholder stripped and onError invoked
+		const pasteFailDt = new DataTransfer();
+		pasteFailDt.items.add(new File(['bad'], 'fail.png', { type: 'image/png' }));
+		textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+		textarea.dispatchEvent(
+			new ClipboardEvent('paste', {
+				bubbles: true,
+				cancelable: true,
+				clipboardData: pasteFailDt
+			})
+		);
+
+		await vi.waitFor(() => {
+			expect(onError).toHaveBeenCalledTimes(2);
+		});
+		await expect
+			.element(page.getByRole('textbox', { name: 'Markdown editor' }))
+			.toHaveValue('![dropped](https://s3.example.com/dropped.png)');
+
+		// 3. In-flight upload aborts cleanly when component unmounts
+		const slowDt = new DataTransfer();
+		slowDt.items.add(new File(['slow'], 'slow.png', { type: 'image/png' }));
+		textarea.dispatchEvent(
+			new ClipboardEvent('paste', {
+				bubbles: true,
+				cancelable: true,
+				clipboardData: slowDt
+			})
+		);
+
+		await vi.waitFor(() => {
+			expect(slowSignal).toBeDefined();
+		});
+		expect(slowSignal?.aborted).toBe(false);
+		await unmount();
+		expect(slowSignal?.aborted).toBe(true);
+	});
 });

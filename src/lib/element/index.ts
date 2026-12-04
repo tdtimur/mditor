@@ -12,4 +12,11 @@ export {
 	type MermaidExtensionOptions,
 	type PrismExtensionOptions
 } from '../extensions/index.js';
+export type {
+	ImageUploadConfig,
+	ImageUploadContext,
+	ImageUploadHandler,
+	ImageUploadOption,
+	ImageUploadResult
+} from '../types.js';
 export default MDitorElement;

@@ -2,7 +2,13 @@ import { mount, unmount } from 'svelte';
 import MDitor from '../MDitor.svelte';
 import { MDITOR_DEFAULT_CSS } from '../styles/default-css.js';
 import { renderMarkdown, renderMarkdownSync } from '../core/renderer.js';
-import type { MDitorChangePayload, MDitorExtension, MDitorMode, SanitizeOption } from '../types.js';
+import type {
+	ImageUploadOption,
+	MDitorChangePayload,
+	MDitorExtension,
+	MDitorMode,
+	SanitizeOption
+} from '../types.js';
 
 const STYLE_ELEMENT_ATTR = 'data-mditor-styles';
 
@@ -25,6 +31,7 @@ class ReactiveElementState {
 	html = $state('');
 	extensions = $state<MDitorExtension[]>([]);
 	sanitize = $state<SanitizeOption>(true);
+	imageUpload = $state<ImageUploadOption | undefined>(undefined);
 	placeholder = $state('Write a comment or drag your files here...');
 	mode = $state<MDitorMode>('write');
 	readonly = $state(false);
@@ -140,6 +147,9 @@ export class MDitorElement extends HTMLElement {
 					get sanitize() {
 						return state.sanitize;
 					},
+					get imageUpload() {
+						return state.imageUpload;
+					},
 					get placeholder() {
 						return state.placeholder;
 					},
@@ -226,6 +236,14 @@ export class MDitorElement extends HTMLElement {
 	set sanitize(next: SanitizeOption) {
 		this.#state.sanitize = next;
 		this.#syncHtml();
+	}
+
+	get imageUpload(): ImageUploadOption | undefined {
+		return this.#state.imageUpload;
+	}
+
+	set imageUpload(next: ImageUploadOption | undefined) {
+		this.#state.imageUpload = next;
 	}
 
 	get mode(): MDitorMode {

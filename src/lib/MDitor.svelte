@@ -1,11 +1,20 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import './styles/mditor.css';
 	import type { MDitorMode, MDitorProps } from './types.js';
 	import { renderMarkdown, renderMarkdownSync, runAfterRender } from './core/renderer.js';
 	import { executeCommand, type EditorState, type ToolbarCommand } from './core/commands.js';
 	import { handleEnterKey, handleTabKey, resolveShortcut } from './core/keyboard.js';
 	import { EditorHistory } from './core/history.js';
+	import {
+		createUploadPlaceholder,
+		formatUploadedImageMarkdown,
+		insertPlaceholders,
+		matchesAccept,
+		normalizeImageUpload,
+		replacePlaceholder
+	} from './core/upload.js';
 	import { TOOLBAR_ITEMS } from './components/icons.js';
 
 	let {
@@ -13,6 +22,7 @@
 		html = $bindable(''),
 		extensions = [],
 		sanitize = true,
+		imageUpload,
 		placeholder = 'Write a comment or drag your files here...',
 		mode = $bindable<MDitorMode>('write'),
 		readonly = false,
@@ -24,7 +34,24 @@
 
 	let textareaEl = $state<HTMLTextAreaElement | null>(null);
 	let previewEl = $state<HTMLDivElement | null>(null);
+	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let fullscreen = $state(false);
+	let isDragOver = $state(false);
+
+	const normalizedUpload = $derived(normalizeImageUpload(imageUpload));
+
+	const activeUploadControllers = new SvelteSet<AbortController>();
+	const activePlaceholders = new SvelteSet<string>();
+	let isDestroyed = false;
+
+	onDestroy(() => {
+		isDestroyed = true;
+		for (const controller of activeUploadControllers) {
+			controller.abort();
+		}
+		activeUploadControllers.clear();
+		activePlaceholders.clear();
+	});
 
 	const history = new EditorHistory({
 		value,
@@ -35,6 +62,8 @@
 	let canRedo = $state(false);
 
 	let renderVersion = 0;
+	let stateApplyVersion = 0;
+	let pendingSelection: { start: number; end: number } | null = null;
 
 	function syncHistoryFlags(): void {
 		canUndo = history.canUndo;
@@ -85,15 +114,24 @@
 	function getEditorState(): EditorState {
 		return {
 			value,
-			selectionStart: textareaEl?.selectionStart ?? value.length,
-			selectionEnd: textareaEl?.selectionEnd ?? value.length
+			selectionStart: pendingSelection?.start ?? textareaEl?.selectionStart ?? value.length,
+			selectionEnd: pendingSelection?.end ?? textareaEl?.selectionEnd ?? value.length
 		};
 	}
 
-	async function applyEditorState(nextState: EditorState, recordHistory = true): Promise<void> {
+	async function applyEditorState(
+		nextState: EditorState,
+		recordHistory = true,
+		focusTextarea = true
+	): Promise<void> {
+		const applyVersion = ++stateApplyVersion;
 		const savedScrollTop = textareaEl?.scrollTop;
 		const savedScrollLeft = textareaEl?.scrollLeft;
 		value = nextState.value;
+		pendingSelection = {
+			start: nextState.selectionStart,
+			end: nextState.selectionEnd
+		};
 		if (recordHistory) {
 			history.push(nextState);
 			syncHistoryFlags();
@@ -101,9 +139,15 @@
 		updateRenderedHtml(nextState.value, true);
 
 		await tick();
+		if (applyVersion !== stateApplyVersion) {
+			return;
+		}
+		pendingSelection = null;
 		if (textareaEl && mode === 'write') {
 			textareaEl.setSelectionRange(nextState.selectionStart, nextState.selectionEnd);
-			textareaEl.focus({ preventScroll: true });
+			if (focusTextarea) {
+				textareaEl.focus({ preventScroll: true });
+			}
 			if (savedScrollTop !== undefined) {
 				textareaEl.scrollTop = savedScrollTop;
 			}
@@ -114,6 +158,8 @@
 	}
 
 	function handleInput(event: Event): void {
+		stateApplyVersion++;
+		pendingSelection = null;
 		const target = event.currentTarget as HTMLTextAreaElement;
 		const nextState: EditorState = {
 			value: target.value,
@@ -126,8 +172,173 @@
 		updateRenderedHtml(nextState.value, true);
 	}
 
+	async function processImageFiles(rawFiles: File[]): Promise<void> {
+		const config = normalizedUpload;
+		if (!config || disabled || readonly || mode !== 'write' || rawFiles.length === 0) {
+			return;
+		}
+
+		const acceptedFiles: File[] = [];
+		for (const file of rawFiles) {
+			if (matchesAccept(file, config.accept)) {
+				acceptedFiles.push(file);
+			} else {
+				config.onError?.(
+					new Error(`File "${file.name}" does not match accepted types (${config.accept}).`),
+					file
+				);
+			}
+		}
+
+		const filesToUpload = config.multiple ? acceptedFiles : acceptedFiles.slice(0, 1);
+		if (filesToUpload.length === 0) {
+			return;
+		}
+
+		const currentState = getEditorState();
+		history.push(currentState);
+
+		const entries = filesToUpload.map((file) => {
+			const placeholderToken = createUploadPlaceholder(
+				file.name,
+				currentState.value,
+				activePlaceholders
+			);
+			activePlaceholders.add(placeholderToken);
+			return { file, placeholder: placeholderToken };
+		});
+
+		const stateWithPlaceholders = insertPlaceholders(
+			currentState,
+			entries.map((entry) => entry.placeholder)
+		);
+		await applyEditorState(stateWithPlaceholders, true, true);
+		if (isDestroyed) {
+			activePlaceholders.clear();
+			return;
+		}
+
+		await Promise.all(
+			entries.map(async ({ file, placeholder: placeholderToken }) => {
+				const controller = new AbortController();
+				activeUploadControllers.add(controller);
+				try {
+					const result = await config.upload(file, { signal: controller.signal });
+					if (isDestroyed || controller.signal.aborted) {
+						return;
+					}
+					const markdownImage = formatUploadedImageMarkdown(file, result);
+					history.replacePlaceholder(placeholderToken, markdownImage);
+					syncHistoryFlags();
+
+					const nextState = replacePlaceholder(getEditorState(), placeholderToken, markdownImage);
+					if (nextState) {
+						const keepFocus =
+							typeof document !== 'undefined' && document.activeElement === textareaEl;
+						await applyEditorState(nextState, false, keepFocus);
+					}
+				} catch (err) {
+					if (isDestroyed) {
+						return;
+					}
+					history.replacePlaceholder(placeholderToken, '');
+					syncHistoryFlags();
+
+					const nextState = replacePlaceholder(getEditorState(), placeholderToken, '');
+					if (nextState) {
+						const keepFocus =
+							typeof document !== 'undefined' && document.activeElement === textareaEl;
+						await applyEditorState(nextState, false, keepFocus);
+					}
+					if (!controller.signal.aborted) {
+						config.onError?.(err, file);
+					}
+				} finally {
+					activeUploadControllers.delete(controller);
+					activePlaceholders.delete(placeholderToken);
+				}
+			})
+		);
+	}
+
+	function handleFileInputChange(event: Event): void {
+		const input = event.currentTarget as HTMLInputElement;
+		const selectedFiles = Array.from(input.files ?? []);
+		input.value = '';
+		if (selectedFiles.length > 0) {
+			void processImageFiles(selectedFiles);
+		}
+	}
+
+	function hasDraggedFiles(event: DragEvent): boolean {
+		const types = event.dataTransfer?.types;
+		if (!types) return false;
+		return Array.from(types).includes('Files');
+	}
+
+	function handleDragOver(event: DragEvent): void {
+		if (!normalizedUpload || disabled || readonly || mode !== 'write') return;
+		if (!hasDraggedFiles(event)) return;
+		event.preventDefault();
+		if (event.dataTransfer) {
+			event.dataTransfer.dropEffect = 'copy';
+		}
+		isDragOver = true;
+	}
+
+	function handleDragLeave(): void {
+		if (isDragOver) {
+			isDragOver = false;
+		}
+	}
+
+	function handleDrop(event: DragEvent): void {
+		if (!normalizedUpload || disabled || readonly || mode !== 'write') return;
+		if (!hasDraggedFiles(event)) return;
+		event.preventDefault();
+		isDragOver = false;
+		const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+		if (droppedFiles.length > 0) {
+			void processImageFiles(droppedFiles);
+		}
+	}
+
+	function handlePaste(event: ClipboardEvent): void {
+		if (!normalizedUpload || disabled || readonly || mode !== 'write') return;
+		const clipboard = event.clipboardData;
+		if (!clipboard) return;
+
+		let files = Array.from(clipboard.files ?? []);
+		if (files.length === 0 && clipboard.items) {
+			files = Array.from(clipboard.items)
+				.filter((item) => item.kind === 'file')
+				.map((item) => item.getAsFile())
+				.filter((file): file is File => file !== null);
+		}
+		if (files.length === 0) return;
+
+		// Do not intercept rich-text / spreadsheet pastes that carry both plain text and HTML alongside a preview bitmap
+		const hasPlainText = clipboard.getData('text/plain').trim().length > 0;
+		const hasHtml = clipboard.getData('text/html').trim().length > 0;
+		if (hasPlainText && hasHtml) {
+			return;
+		}
+
+		const hasMatchingImage = files.some((file) => matchesAccept(file, normalizedUpload.accept));
+		if (!hasMatchingImage && hasPlainText) {
+			return;
+		}
+
+		event.preventDefault();
+		void processImageFiles(files);
+	}
+
 	function handleToolbarAction(command: ToolbarCommand): void {
 		if (disabled || readonly) return;
+		if (command === 'image' && normalizedUpload) {
+			fileInputEl?.click();
+			return;
+		}
 		const currentState = getEditorState();
 		history.push(currentState);
 		const nextState = executeCommand(command, currentState);
@@ -372,7 +583,29 @@
 		</div>
 	</div>
 
-	<div class="mditor__body">
+	{#if normalizedUpload}
+		<input
+			bind:this={fileInputEl}
+			type="file"
+			class="mditor__file-input"
+			accept={normalizedUpload.accept}
+			multiple={normalizedUpload.multiple}
+			disabled={disabled || readonly}
+			tabindex="-1"
+			aria-hidden="true"
+			onchange={handleFileInputChange}
+		/>
+	{/if}
+
+	<div
+		class="mditor__body {isDragOver &&
+		normalizedUpload &&
+		mode === 'write' &&
+		!disabled &&
+		!readonly
+			? 'mditor__body--dragover'
+			: ''}"
+	>
 		{#if mode === 'write'}
 			<textarea
 				bind:this={textareaEl}
@@ -383,7 +616,11 @@
 				{disabled}
 				aria-label={ariaLabel}
 				oninput={handleInput}
-				onkeydown={handleKeyDown}></textarea>
+				onkeydown={handleKeyDown}
+				ondragover={handleDragOver}
+				ondragleave={handleDragLeave}
+				ondrop={handleDrop}
+				onpaste={handlePaste}></textarea>
 		{:else}
 			<div
 				bind:this={previewEl}

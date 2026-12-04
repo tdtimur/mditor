@@ -65,6 +65,53 @@ export interface MDitorChangePayload {
 export type MDitorMode = 'write' | 'preview';
 
 /**
+ * Context passed to an `ImageUploadHandler` invocation.
+ */
+export interface ImageUploadContext {
+	/** Aborted automatically if the editor unmounts while the upload is in flight. */
+	signal: AbortSignal;
+}
+
+/**
+ * Structured result returned by an `ImageUploadHandler`.
+ */
+export interface ImageUploadResult {
+	/** Final uploaded image URL. */
+	url: string;
+	/** Optional alt text override (defaults to `file.name` without extension). */
+	alt?: string;
+	/** Optional Markdown image title, rendered as `![alt](url "title")`. */
+	title?: string;
+}
+
+/**
+ * Async function that uploads an image file (e.g. client-side compression -> presigned S3 POST -> URL).
+ */
+export type ImageUploadHandler = (
+	file: File,
+	context: ImageUploadContext
+) => Promise<string | ImageUploadResult>;
+
+/**
+ * Configuration object for custom image uploads in MDitor.
+ */
+export interface ImageUploadConfig {
+	/** Custom upload pipeline (compress, presign, upload, and return final URL). */
+	upload: ImageUploadHandler;
+	/** Accepted MIME pattern or file extensions for picker, drop, and paste (default: `'image/*'`). */
+	accept?: string;
+	/** Allow selecting, dropping, or pasting multiple images at once (default: `true`). */
+	multiple?: boolean;
+	/** Invoked when an upload fails or a dropped/pasted file does not match `accept`. */
+	onError?: (error: unknown, file?: File) => void;
+}
+
+/**
+ * Accepts either a standalone `ImageUploadHandler` function or a full `ImageUploadConfig` object.
+ */
+export type ImageUploadOption = ImageUploadHandler | ImageUploadConfig;
+
+/**
  * Props accepted by the `<MDitor />` component.
  */
 export interface MDitorProps {
@@ -76,6 +123,8 @@ export interface MDitorProps {
 	extensions?: MDitorExtension[];
 	/** Sanitization configuration (`true` by default). */
 	sanitize?: SanitizeOption;
+	/** Custom image upload handler or configuration for toolbar file picker, drag-drop, and paste. */
+	imageUpload?: ImageUploadOption;
 	/** Placeholder text shown when the editor is empty. */
 	placeholder?: string;
 	/** Initial or controlled editor mode (`'write'` or `'preview'`). */

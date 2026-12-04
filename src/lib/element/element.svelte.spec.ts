@@ -49,4 +49,31 @@ describe('<md-itor> Web Component', () => {
 
 		el.remove();
 	});
+
+	it('supports custom .imageUpload property on <md-itor>', async () => {
+		const el = document.createElement('md-itor') as MDitorElement;
+		document.body.appendChild(el);
+
+		const uploadSpy = vi.fn(async (file: File) => `https://cdn.example.com/${file.name}`);
+		el.imageUpload = uploadSpy;
+		expect(el.imageUpload).toBe(uploadSpy);
+
+		const textarea = el.querySelector('textarea')!;
+		const pasteDt = new DataTransfer();
+		pasteDt.items.add(new File(['img'], 'wc-shot.png', { type: 'image/png' }));
+		textarea.dispatchEvent(
+			new ClipboardEvent('paste', {
+				bubbles: true,
+				cancelable: true,
+				clipboardData: pasteDt
+			})
+		);
+
+		await vi.waitFor(() => {
+			expect(el.value).toBe('![wc-shot](https://cdn.example.com/wc-shot.png)');
+		});
+		expect(uploadSpy).toHaveBeenCalledOnce();
+
+		el.remove();
+	});
 });

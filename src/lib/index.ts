@@ -5,6 +5,11 @@ export { MDitor };
 
 export type {
 	ExtensionSanitizeConfig,
+	ImageUploadConfig,
+	ImageUploadContext,
+	ImageUploadHandler,
+	ImageUploadOption,
+	ImageUploadResult,
 	MDitorChangePayload,
 	MDitorExtension,
 	MDitorMode,

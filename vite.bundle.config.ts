@@ -20,6 +20,12 @@ export default defineConfig({
 			formats: ['es'],
 			fileName: 'mditor'
 		},
+		rolldownOptions: {
+			output: {
+				minify: true,
+				comments: false
+			}
+		},
 		outDir: 'dist-bundle',
 		emptyOutDir: true
 	}
